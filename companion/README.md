@@ -3,7 +3,7 @@
 手机端**唯一的一个 APK**（`com.example.watchctl`，当前 `0.1.23`/`code24`）：接收 REDMI Watch 6（Vela）经 BLE `@system.interconnect` 发来的 JSON 指令，在**本应用内直接执行**（dsh-go 引擎 / WorkBuddy 两条通道），并把结果回写给手表。手机端不需要第二个模块，也不依赖 LSPosed。
 
 > 完整可编译 Android 工程（AGP 8.5.2 / Gradle 8.10 / compileSdk 34 / minSdk 29），已接入小米官方 `xms-wearable-lib_1.4_release.aar`（来自官方 `interconnect_dev_test_demo`，放在 `app/libs/`）。
-> 交付恒 2 文件：`watch-0.1.28.rpk` + `companion-0.1.23.apk`，同包名同签名 `8637ca4e…d12c`。
+> 交付恒 2 文件：`watch-0.1.29.rpk` + `companion-0.1.23.apk`，同包名同签名 `8637ca4e…d12c`。
 
 ## 架构
 

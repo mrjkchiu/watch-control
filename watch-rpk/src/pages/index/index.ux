@@ -357,11 +357,16 @@ export default {
 /* 0.1.25 视觉精化：内容整体垂直居中（收紧间距实现，不缩小按钮，
    也不改任何 template/JS/按钮 onclick）。方形屏竖向空间接近一屏，
    收紧 margin 后常规状态可完整居中；长提示时可轻微滚动，不裁切顶部状态。 */
+/* 0.1.29 顶部对齐修复：内容总高（约585px，连接后含hint约615px）超过 432×514 屏的
+   设计高度（designWidth480 → 约571px，还要扣系统状态栏）。原 justify-content:center
+   在内容超高时向上下两端溢出，顶部溢出无法滚动找回 → 点「连接手机」hint 行出现后
+   整块上跳、顶部状态行被盖。改为 flex-start 让内容从顶部固定排布，顶部不再被裁；
+   底部超出部分随页面正常向下滚动即可看全。顶部 padding 加大避开圆角/状态栏。 */
 .page {
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 6px 16px;
+  justify-content: flex-start;
+  padding: 14px 16px 24px;
   background-color: #0E1419;
 }
 .state {

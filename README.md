@@ -2,7 +2,7 @@
 
 用手表经蓝牙向手机下发指令，控制手机上的 **dsh-go 引擎**与 **WorkBuddy**。手机端只有**一个 App**，装好打开一次即可。
 
-> **当前版本（2026-11-17）**：`companion-0.1.23.apk` + `watch-0.1.28.rpk`，交付**恒 2 文件**（见 `/workspace/交付/`）。两端同包名 `com.example.watchctl`、同签名 `8637ca4e…d12c`（签名材料不入库，见 `.gitignore`）。源目录为 `companion/`（手机端）与 `watch-rpk/`（表端），以下说明以这两处源码为准。
+> **当前版本（2026-11-17）**：`companion-0.1.23.apk` + `watch-0.1.29.rpk`，交付**恒 2 文件**（见 `/workspace/交付/`）。两端同包名 `com.example.watchctl`、同签名 `8637ca4e…d12c`（签名材料不入库，见 `.gitignore`）。源目录为 `companion/`（手机端）与 `watch-rpk/`（表端），以下说明以这两处源码为准。
 
 ## 一句话结论
 
@@ -28,7 +28,7 @@ Watch 6 (.rpk 快应用)  ── @system.interconnect（BLE JSON）──
 
 **dsh-go 引擎 ≠ WorkBuddy**：dsh-go 是 `127.0.0.1:3080` 的本地 Node 引擎，WorkBuddy 是 `com.tencent.workbuddy.app`（腾讯官方 App）。写引擎会话不会出现在 WorkBuddy，两者始终分开。
 
-**AI 回答回传到手表（0.1.23 / 0.1.28 新增，仅 DSH 通道）**：发完 `dsh.prompt` 后，手机端后台用 `session/page`（unary RPC，无需 WebSocket）轮询读取 AI 回答，生成完成后主动回传一帧 `kind=answer`，表端结果区下方的回答卡片显示正文；超长按 240 字分段，点「展开」续取。自动没回时可按「查看回答」手动读取。回执帧在原有字段上**新增** `kind/text/done/truncated/offset/nextOffset/fullLen`，向后兼容。回答读取是只读操作，不改链路/鉴权/自愈；WorkBuddy 通道受沙箱限制无法读回其回答，仍维持「需手动点发送」的如实提示。
+**AI 回答回传到手表（0.1.23 / 0.1.29 新增，仅 DSH 通道）**：发完 `dsh.prompt` 后，手机端后台用 `session/page`（unary RPC，无需 WebSocket）轮询读取 AI 回答，生成完成后主动回传一帧 `kind=answer`，表端结果区下方的回答卡片显示正文；超长按 240 字分段，点「展开」续取。自动没回时可按「查看回答」手动读取。回执帧在原有字段上**新增** `kind/text/done/truncated/offset/nextOffset/fullLen`，向后兼容。回答读取是只读操作，不改链路/鉴权/自愈；WorkBuddy 通道受沙箱限制无法读回其回答，仍维持「需手动点发送」的如实提示。
 
 ## 需要你做的一次性准备
 
@@ -36,7 +36,7 @@ Watch 6 (.rpk 快应用)  ── @system.interconnect（BLE JSON）──
 2. 装 `companion-0.1.23.apk` 并**打开一次**（拉起前台服务，通知栏出现「腕控伴侣」）。
 3. **KernelSU** 给本 App `com.example.watchctl` 授权 **root**（WorkBuddy 通道要 root shell `am start`，dsh 凭据自愈也要 root）。授权一次即可，后续升级不用重授。
 4. 在 dsh-go App 里启动**本机引擎**（`127.0.0.1:3080` 可写），否则所有 `dsh.*` 命令失败。
-5. 手表用米坛工具（表盘自定义工具 / AstroBox V2 / BandBurg）或「设置 → 我的设备 → 连接新手机」蓝牙安装 `watch-0.1.28.rpk`；装完连一次小米运动健康。**先卸载手表上旧「腕控」再装**（Vela 的 `force-stop` 不清状态），装完等 9~12 秒再操作。
+5. 手表用米坛工具（表盘自定义工具 / AstroBox V2 / BandBurg）或「设置 → 我的设备 → 连接新手机」蓝牙安装 `watch-0.1.29.rpk`；装完连一次小米运动健康。**先卸载手表上旧「腕控」再装**（Vela 的 `force-stop` 不清状态），装完等 9~12 秒再操作。
 
 > **不需要** LSPosed、不需要勾作用域、不需要第二个模块。ZygiskNext + LSPosed 与本方案无关——Xposed 只能 hook Java/Kotlin，改不动 dsh-go 的 Flutter/Dart 层与 PRoot 里的 Node 引擎。
 
