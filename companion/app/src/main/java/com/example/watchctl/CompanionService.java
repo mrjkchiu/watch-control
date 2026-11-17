@@ -276,7 +276,8 @@ public class CompanionService extends Service {
      */
     private static boolean isReadonlyTestCmd(String cmd) {
         return "ping".equals(cmd) || "status".equals(cmd)
-                || "dsh.list".equals(cmd) || "module.ping".equals(cmd);
+                || "dsh.list".equals(cmd) || "dsh.answer".equals(cmd)
+                || "module.ping".equals(cmd);
     }
 
     /** 核心：把手表帧交给内置指令引擎（本地直调）。 */
@@ -343,6 +344,17 @@ public class CompanionService extends Service {
                 out.put("stage", inner.optString("stage", ""));
                 // 指令引擎幂等去重命中时透传，表端如实提示「重复指令已忽略」。
                 if (inner.optBoolean("duplicate", false)) out.put("duplicate", true);
+                // 0.1.22：AI 回答回传帧（kind=answer）。text 走 out.text=summarize 的结果（即回答正文），
+                // 另补 done/truncated/fullLen 供表端显示「展开」与完成态。现有帧不受影响。
+                if ("answer".equals(inner.optString("kind", ""))) {
+                    out.put("kind", "answer");
+                    out.put("done", inner.optBoolean("done", false));
+                    out.put("truncated", inner.optBoolean("truncated", false));
+                    out.put("fullLen", inner.optInt("fullLen", 0));
+                    out.put("offset", inner.optInt("offset", 0));
+                    out.put("nextOffset", inner.optInt("nextOffset", 0));
+                    out.put("sessionId", inner.optString("sessionId", ""));
+                }
             }
             State.emit(this, "← 回写手表 " + out);
             Log.i(TAG, "← 手表 id=" + id + " " + out);
@@ -365,6 +377,8 @@ public class CompanionService extends Service {
             // 不再由中间层写死「已发送到 WB」这种与事实无关的文案（旧版假成功的一环）。
             String text = d.optString("text", "");
             if (!text.isEmpty()) return text;
+            // 0.1.22：回答帧即使正文为空（理论上不会）也不回退到 JSON 原文。
+            if ("answer".equals(d.optString("kind", ""))) return "（无回答内容）";
             switch (cmd) {
                 case "status":
                     return "DSH:" + d.optString("dsh", "?") + " 会话:" + d.optInt("sessions", 0)
@@ -408,7 +422,9 @@ public class CompanionService extends Service {
         //   wb.prompt  → WorkBuddy 预填（delivered 恒 false；launched 只证明 am start 发出）
         // duplicate=内置指令引擎幂等去重命中，如实标「已忽略」，不误判成「未送达」。
         String verdict;
-        if (duplicate) {
+        if ("answer".equals(d == null ? "" : d.optString("kind", ""))) {
+            verdict = "  AI 回答回传 " + d.optInt("fullLen", 0) + "字";
+        } else if (duplicate) {
             verdict = "  重复指令已忽略(幂等去重)";
         } else if ("WorkBuddy".equals(target) || "prefill".equals(stage)) {
             verdict = "  WorkBuddy=预填(需点发送) " + via;

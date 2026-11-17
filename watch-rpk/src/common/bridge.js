@@ -71,7 +71,7 @@ const MAX_QUEUE = 20
 // 正常路径回执秒回，回执一到即 clearTimeout，分档不会拖慢正常显示。
 const SEND_TIMEOUT = 12000
 const SLOW_TIMEOUT = 30000
-const SLOW_CMDS = ['wb.prompt', 'dsh.prompt', 'dsh.new', 'dsh.cancel', 'dsh.list', 'status']
+const SLOW_CMDS = ['wb.prompt', 'dsh.prompt', 'dsh.answer', 'dsh.new', 'dsh.cancel', 'dsh.list', 'status']
 
 function budgetFor(cmd) {
   return SLOW_CMDS.indexOf(cmd) >= 0 ? SLOW_TIMEOUT : SEND_TIMEOUT

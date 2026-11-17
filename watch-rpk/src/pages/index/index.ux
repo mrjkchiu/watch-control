@@ -33,6 +33,16 @@
     <text class="result">{{ resultLine }}</text>
     <text if="{{hasHint}}" class="hint">{{ hintLine }}</text>
 
+    <!-- 0.1.27：AI 回答回传卡片（只服务 dsh.prompt，WorkBuddy 通道不在此列）。
+         回答到位前显示「AI 正在思考…」；到位后显示正文，超长时底部「展开」分段续取。
+         纯 text + 固定高度（Vela CSS 子集：不用 absolute/flex:1，每元素显式 height）。 -->
+    <div if="{{showAnswer}}" class="answer-card">
+      <text class="answer-head">{{ answerHead }}</text>
+      <text class="answer-body">{{ answerText }}</text>
+      <text if="{{answerTruncated}}" class="answer-more" onclick="expandAnswer">展开更多  ›</text>
+    </div>
+    <input if="{{presetView}}" class="btn-answer" type="button" value="查看回答" onclick="viewAnswer" />
+
     <!-- 渐进式披露：低频工具默认收起；自定义模式下整块隐藏（纯 boolean，不用 && 表达式）。
          0.1.17 沿用主界面信息架构：每组一个 .label 分组标题、按钮文案自解释（不再用两字缩写）、
          只读/本地项 .btn-tool、有副作用项 .btn-caution（琥珀强调 + "! " 文字符号双重编码）。
@@ -101,6 +111,14 @@ export default {
     modeCaption: '自定义指令  ›',
     draft: '',                 // 当前草稿原文（发送时用），与输入页经 app.$def.shared 同步
     draftLine: '（空）· 点下方按钮输入',   // 草稿显示行（超长截尾，避免撑破手表单行）
+
+    // ── 0.1.27 AI 回答回传（文字，仅 dsh-go 通道）──
+    showAnswer: false,
+    answerHead: 'AI 回答 · DSH',
+    answerText: '',
+    answerTruncated: false,   // 还有下一段 → 显示「展开」
+    answerOffset: 0,          // 下一段起点（展开时带给 dsh.answer）
+    answerSessionId: '',
   },
 
   // 应用级共享容器（app.ux 暴露的 $def.shared），拿不到时返回 null 让各方法降级到本地草稿
@@ -124,6 +142,11 @@ export default {
       onDiag: (text) => { this.statusLine = text },
       onHint: (text) => { this.setHint(text) },
       onMessage: (msg) => {
+        // 0.1.27：AI 回答帧单独处理——回答正文进卡片，不覆盖「已写入」这类确认文案。
+        if (msg.kind === 'answer') {
+          this.onAnswer(msg)
+          return
+        }
         const mark = msg.ok === false ? '✗ ' : '✓ '
         this.resultLine = mark + (msg.text || (msg.ok ? '已完成' : '失败'))
         if (msg.code === 'timeout') {
@@ -237,7 +260,58 @@ export default {
       return
     }
     this.resultLine = '发送中…'
+    // 0.1.27：dsh.prompt 发出后先占位「AI 正在思考」，回答到了再填卡片；
+    // 手机端 session/page 轮询失败时不会回帧，卡片会停在思考态，此时可用「查看回答」手动取。
+    if (cmd === 'dsh.prompt') {
+      this.showAnswer = true
+      this.answerHead = 'AI 回答 · DSH（生成中…）'
+      this.answerText = '正在思考并生成回答，请稍候…'
+      this.answerTruncated = false
+      this.answerOffset = 0
+    }
     this.bridge.send({ cmd, args: args || {} })
+  },
+
+  // 0.1.27：回答帧落地。msg.offset>0 表示是「展开」续段 → 追加；否则从头替换。
+  onAnswer(msg) {
+    const seg = msg.text || ''
+    const has = !!msg.hasAnswer || seg.length > 0
+    if (!has) {
+      // 手机端明确说无回答（还没生成）：保持思考态，提示手动再取。
+      this.answerHead = 'AI 回答 · DSH（尚未生成）'
+      this.answerText = '回答还没出来，点「查看回答」再取一次'
+      this.answerTruncated = false
+      return
+    }
+    const isAppend = (msg.offset || 0) > 0
+    this.answerText = isAppend ? (this.answerText + seg) : seg
+    this.answerOffset = msg.nextOffset || 0
+    this.answerSessionId = msg.sessionId || this.answerSessionId
+    this.answerTruncated = !!msg.truncated
+    this.answerHead = msg.done
+      ? 'AI 回答 · DSH'
+      : 'AI 回答 · DSH（生成中…）'
+    // 确认行也同步一句，表端结果区始终有「一句话事实」
+    this.resultLine = msg.done ? '✓ 已收到 AI 回答' : '◐ 回答生成中…'
+  },
+
+  // 手动取回答：自动轮询没回 / 想重看时兜底。
+  viewAnswer() {
+    if (!this.bridge.started) {
+      this.resultLine = '请先点「连接手机」'
+      return
+    }
+    this.showAnswer = true
+    this.answerHead = 'AI 回答 · DSH（取回中…）'
+    this.answerText = '正在读取最近一次回答…'
+    this.answerTruncated = false
+    this.bridge.send({ cmd: 'dsh.answer', args: { sessionId: this.answerSessionId, offset: 0 } })
+  },
+
+  // 展开下一段（分段续取，手机端从 answerOffset 继续读）。
+  expandAnswer() {
+    if (!this.bridge.started) return
+    this.bridge.send({ cmd: 'dsh.answer', args: { sessionId: this.answerSessionId, offset: this.answerOffset } })
   },
 
   // 自定义草稿发送：复用现有两条独立通道，仅把 text 从预设换成草稿。
@@ -390,6 +464,53 @@ export default {
 .hint {
   font-size: 13px;
   height: 30px;
+  color: #7D8B96;
+  text-align: center;
+  align-self: center;
+}
+/* 0.1.27 AI 回答卡片：沿用同一套深色工业风，琥珀左边框标示「这是回答」。
+   Vela CSS 子集：固定高度、不用 absolute/flex:1；正文靠 text 自动换行，超长用「展开」分段。 */
+.answer-card {
+  width: 400px;
+  height: 150px;
+  margin-top: 7px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  border-left: 3px solid #E0A458;
+  background-color: #1D2832;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: center;
+}
+.answer-head {
+  width: 100%;
+  height: 20px;
+  font-size: 12px;
+  color: #E0A458;
+  text-align: left;
+}
+.answer-body {
+  width: 100%;
+  height: 92px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #E6EDF2;
+  text-align: left;
+}
+.answer-more {
+  width: 100%;
+  height: 22px;
+  font-size: 12px;
+  color: #E0A458;
+  text-align: right;
+}
+.btn-answer {
+  width: 400px;
+  height: 44px;
+  margin-top: 7px;
+  border-radius: 12px;
+  background-color: #172029;
+  font-size: 15px;
   color: #7D8B96;
   text-align: center;
   align-self: center;

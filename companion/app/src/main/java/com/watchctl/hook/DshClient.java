@@ -275,4 +275,102 @@ public class DshClient {
         if (c instanceof JSONObject) return ((JSONObject) c).optString("sessionId", "");
         return "";
     }
+
+    // ── 0.1.22：读取会话里 AI 的最新回答（供表端文字回传）────────────────────
+    // 依据 dsh-go 源码（packages/dsh_client/lib/src/session_api.dart + app/test/remote/traffic）：
+    //   · session/page 是 unary RPC（不需要 WebSocket remote.mux），
+    //     请求 request={address:{sessionId:<sid>}, maxMessages:<n>}；不传 beforeSeq 即取最新一页。
+    //   · 返回 value.records = [ {type:"event", event:{type, seq, time, data:{...}}}, ... ]，
+    //     也可能直接是 {type, seq, data}（兼容不同版本包装）。
+    //   · AI 回答在 event.type=="assistant/message" 的 data.message.content[] 里，
+    //     取其中 type=="text" 的 text 拼成回答正文（跳过 reasoning/tool-call）。
+    //   · 完成判定：本页出现 turn/end（reason.kind=completed / "completed"）即 done。
+    // 只读取、无副作用；失败/无回答返回 text="", done=false，由上层决定重试或放弃。
+    public static class Answer {
+        public final String text;
+        public final boolean done;
+        public final int records;
+        Answer(String text, boolean done, int records) {
+            this.text = text == null ? "" : text;
+            this.done = done;
+            this.records = records;
+        }
+    }
+
+    /**
+     * 取会话当前游标 seq（= 最新事件序号）。来自 session/projections 的 asOfSeq，
+     * 是 session/page 必填 throughSeq 的正道取值。拿不到返回 0（官方允许 throughSeq:0 读首屏）。
+     */
+    private int cursor(String sid) {
+        try {
+            Object v = callValue("session/projections",
+                    new JSONObject().put("request", new JSONObject().put("sessionId", sid)));
+            if (v instanceof JSONObject && ((JSONObject) v).has("asOfSeq")) {
+                return ((JSONObject) v).optInt("asOfSeq", 0);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "session/projections 取游标失败，回退 throughSeq=0：" + t.getClass().getSimpleName());
+        }
+        return 0;
+    }
+
+    /**
+     * 读会话最后一条 AI 回答。sessionId 为空时自动取最近会话。
+     * @param maxMessages 最多读多少条消息（回答较长时可加大，BLE 回传前会再截断）。
+     */
+    public Answer readLastAnswer(String sessionId, int maxMessages) throws Exception {
+        String sid = (sessionId == null || sessionId.isEmpty()) ? firstOrCreateSessionId() : sessionId;
+        if (sid.isEmpty()) return new Answer("", false, 0);
+
+        // dsh-go wire 格式（逐行核对 v0.2.1 源码，真机曾因格式错被 boundary validation 拒）：
+        //   address 必须是 {'kind':'session','sessionId':sid}，裸 {'sessionId':sid} 会校验失败；
+        //   throughSeq 是 required int，用 session/projections.asOfSeq；拿不到回退 0（官方合法）。
+        JSONObject addr = new JSONObject();
+        addr.put("kind", "session");
+        addr.put("sessionId", sid);
+        JSONObject req = new JSONObject();
+        req.put("address", addr);
+        req.put("throughSeq", cursor(sid));
+        if (maxMessages > 0) req.put("maxMessages", maxMessages);
+        // 不传 beforeSeq → 服务端返回截至 throughSeq 的尾部一页（含最新回答）。
+        Object value = callValue("session/page", new JSONObject().put("request", req));
+        if (!(value instanceof JSONObject)) return new Answer("", false, 0);
+        JSONObject obj = (JSONObject) value;
+        JSONArray records = obj.optJSONArray("records");
+        if (records == null) return new Answer("", false, 0);
+
+        StringBuilder answer = new StringBuilder();
+        boolean done = false;
+        for (int i = 0; i < records.length(); i++) {
+            JSONObject rec = records.optJSONObject(i);
+            if (rec == null) continue;
+            // 兼容两层包装：{type:"event", event:{...}} 与直接 {...}
+            JSONObject ev = rec.optJSONObject("event");
+            if (ev == null) ev = rec;
+            String type = ev.optString("type", "");
+            if ("turn/end".equals(type)) {
+                JSONObject reason = ev.optJSONObject("reason");
+                String kind = reason != null ? reason.optString("kind", "") : ev.optString("reason", "");
+                if ("completed".equals(kind)) done = true;
+            } else if ("assistant/message".equals(type)) {
+                JSONObject data = ev.optJSONObject("data");
+                JSONObject msg = data != null ? data.optJSONObject("message") : ev.optJSONObject("message");
+                if (msg == null) continue;
+                JSONArray content = msg.optJSONArray("content");
+                if (content == null) continue;
+                // 每条 assistant/message 的 text 段落；多步工具调用会有多条，取最后一条完整回答
+                StringBuilder thisMsg = new StringBuilder();
+                for (int k = 0; k < content.length(); k++) {
+                    JSONObject part = content.optJSONObject(k);
+                    if (part == null) continue;
+                    if ("text".equals(part.optString("type", ""))) {
+                        String t = part.optString("text", "");
+                        if (!t.isEmpty()) thisMsg.append(t);
+                    }
+                }
+                if (thisMsg.length() > 0) answer = thisMsg; // 最后一条 assistant 消息即最新回答
+            }
+        }
+        return new Answer(answer.toString(), done, records.length());
+    }
 }

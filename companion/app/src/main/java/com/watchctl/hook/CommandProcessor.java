@@ -66,6 +66,18 @@ public final class CommandProcessor {
     // 保序 Map，便于淘汰最早的一条
     private static final LinkedHashMap<String, Long> SEEN = new LinkedHashMap<>();
 
+    // ── 0.1.22：文字回传相关 ────────────────────────────────────────────────
+    // dsh.prompt 发完后记下 sessionId，供「查看回答」与自动回传读取。
+    // volatile + synchronized 保护：BLE 收帧线程池并发，且后台轮询线程也要读。
+    private static volatile String lastSessionId = "";
+    // 自动回传轮询用独立守护线程池，不占指令线程池、不阻塞 BLE 收帧。
+    private static final java.util.concurrent.ExecutorService ANSWER_POOL =
+            java.util.concurrent.Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "watchctl-answer");
+                t.setDaemon(true);
+                return t;
+            });
+
     /** @return true=首次执行；false=重复（应回「已忽略」而非再执行一次）。 */
     private static synchronized boolean claimOnce(String id, String cmd) {
         if (id == null || id.isEmpty() || !SIDE_EFFECT_CMDS.contains(cmd)) return true;
@@ -145,6 +157,13 @@ public final class CommandProcessor {
         try {
             JSONObject result = dispatch(appCtx, cfg, cmd, args);
             emit(sink, appCtx, cfg, id, true, result);
+            // 0.1.22：dsh.prompt 成功后启动后台轮询，等 AI 回答生成完主动回传表端（kind=answer）。
+            // 只发一次、只回一次；读回答是只读 session/page，无副作用、不改链路。
+            if ("dsh.prompt".equals(cmd) && sink != null) {
+                String sid = "";
+                try { sid = result.optJSONObject("data").optString("sessionId", ""); } catch (Throwable ignored) {}
+                if (!sid.isEmpty()) autoAnswer(appCtx, cfg, sink, id, sid);
+            }
         } catch (Throwable t) {
             JSONObject err = new JSONObject();
             try {
@@ -251,7 +270,25 @@ public final class CommandProcessor {
             }
             // 0.1.3：两个发送入口彻底拆成两条【不同目标、不同实现】的通道，互不冒充。
             case "dsh.prompt": {
-                return submitPrompt(dsh, cmd, args);   // → dsh-go 引擎会话（真机已验证可写入）
+                JSONObject r = submitPrompt(dsh, cmd, args);   // → dsh-go 引擎会话（真机已验证可写入）
+                // 0.1.22：记下本次 sessionId，供「查看回答」与自动回传读取。
+                try {
+                    JSONObject d = r.optJSONObject("data");
+                    if (d != null && !d.optString("sessionId", "").isEmpty()) {
+                        lastSessionId = d.optString("sessionId");
+                    }
+                } catch (Throwable ignored) {}
+                return r;
+            }
+            // 0.1.22：读取会话里 AI 的最新回答（表端「查看回答」按钮 / 展开用）。
+            case "dsh.answer": {
+                String sid = args.optString("sessionId", "");
+                if (sid.isEmpty()) sid = lastSessionId;
+                if (sid.isEmpty()) sid = dsh.firstOrCreateSessionId();
+                int max = args.optInt("maxMessages", 60);
+                int offset = Math.max(0, args.optInt("offset", 0));
+                DshClient.Answer a = dsh.readLastAnswer(sid, max);
+                return answerFrame(cmd, sid, a.text, a.done, offset);
             }
             case "wb.prompt": {
                 // → WorkBuddy App：root shell am start 预填输入框（A1 真机验收入口）。
@@ -303,6 +340,84 @@ public final class CommandProcessor {
         d.put("sessionId", sid);
         d.put("bytes", text.length());
         d.put("text", "已写入 dsh-go 引擎会话 · " + text.length() + " 字");
+        return wrap(cmd, d);
+    }
+
+    /**
+     * 0.1.22：dsh.prompt 成功后，后台轮询 session/page 等 AI 回答生成完，再回传一帧 kind=answer。
+     * 设计约束：
+     *   - 只读 session/page（无副作用），用独立的 DshClient 实例（复用持久化 cookie 自动探活/自愈）。
+     *   - 最多轮询 ~24s（12 次 × 2s），超时就放弃——不回「失败」，表端仍可用「查看回答」手动取。
+     *   - 回答稳定判定：done=true（turn/end completed）或连续两次读到相同非空 text（模型已停笔）。
+     *   - 只回传一次；text 在 engine 侧按 BLE 安全长度截断（表端可再点「展开」用 dsh.answer 取全文）。
+     *   - id 沿用原 prompt 的 id 加后缀，表端 pending 已 settle，不会误触发超时裁决。
+     */
+    private static void autoAnswer(final Context appCtx, final Config cfg, final ResultSink sink,
+                                   final String promptId, final String sessionId) {
+        ANSWER_POOL.execute(() -> {
+            final int MAX_TRIES = 12;
+            final long GAP_MS = 2000L;
+            String stable = "";
+            int stableCount = 0;
+            try {
+                DshClient reader = new DshClient(appCtx, cfg.dshToken, cfg.dshCookie);
+                for (int i = 0; i < MAX_TRIES; i++) {
+                    DshClient.Answer a = reader.readLastAnswer(sessionId, 60);
+                    String t = a.text == null ? "" : a.text.trim();
+                    if (!t.isEmpty()) {
+                        boolean settled = a.done || t.equals(stable);
+                        if (settled) {
+                            emitAnswer(sink, promptId, sessionId, t, true);
+                            Log.i(TAG, "回答自动回传 id=" + promptId + " len=" + t.length() + " done=" + a.done);
+                            return;
+                        }
+                        stable = t;
+                        stableCount = 1;
+                    } else {
+                        stableCount = 0;
+                    }
+                    Thread.sleep(GAP_MS);
+                }
+                // 轮询窗口内没有稳定回答：不回失败帧，避免表端把「还在生成」误报成失败。
+                Log.i(TAG, "回答自动回传超时放弃（表端可手动查看）id=" + promptId);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable t) {
+                Log.w(TAG, "回答自动回传异常（忽略，可手动查看）: " + t.getClass().getSimpleName());
+            }
+        });
+    }
+
+    /** 回传一帧回答给表端：kind=answer，text 为从 offset 起 BLE 安全长度的一段。 */
+    private static void emitAnswer(ResultSink sink, String id, String sessionId, String text, boolean done) {
+        // 自动回传总是从头段起（offset=0），统一走 {cmd,data} 信封复用 onEngineResult 通道。
+        emit(sink, null, null, id, true, answerFrame("dsh.answer", sessionId, text, done, 0));
+    }
+
+    /**
+     * 构造一帧回答数据（自动回传 / 手动查看 / 展开共用的唯一实现）。
+     * offset 起截 BLE_SAFE 字，nextOffset 给表端续取；truncated=还有下一段。
+     */
+    private static final int BLE_SAFE = 240;   // 单帧控制 240 字，表端卡片滚动显示
+    private static JSONObject answerFrame(String cmd, String sessionId, String full, boolean done, int offset) {
+        String text = full == null ? "" : full;
+        int len = text.length();
+        int start = Math.min(offset, len);
+        int end = Math.min(start + BLE_SAFE, len);
+        String seg = text.substring(start, end);
+        JSONObject d = new JSONObject();
+        try {
+            d.put("kind", "answer");
+            d.put("target", "dsh-go");
+            d.put("sessionId", sessionId);
+            d.put("text", seg);
+            d.put("done", done);
+            d.put("offset", start);
+            d.put("nextOffset", end);
+            d.put("truncated", end < len);   // 还有下一段 → 表端显示「展开」
+            d.put("fullLen", len);
+            d.put("hasAnswer", !text.isEmpty());
+        } catch (Throwable ignored) {}
         return wrap(cmd, d);
     }
 

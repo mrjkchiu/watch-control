@@ -6,7 +6,7 @@
 > ① Vela 手表包**只能**用 `aiot-toolkit`。用手机快应用的 `hap-toolkit` 会产出缺 `config-watch.json`/`manifest-watch.json`、`@system.interconnect` 被判「未识别 native 模块」的包，手表点开即闪退。
 > ② **只能用 `aiot release --enable-jsc`** 出包，**绝不能用 `aiot build`**。`aiot build` 出的是明文 `.js` debug 包，真机 AIOTJS 引擎只加载 `app.jsc` 字节码，找不到就框架初始化失败 → `Abort App` → `arm_memfault PANIC` → 整机重启。AstroBox 安装末尾会自动拉起应用，于是表现为「**安装过程中手环重启、显示安装失败**」。对照能正常用的「腕记」rpk：代码产物全是 `.jsc`、体积反而更大——**体积不是原因，明文 js 才是**。`build.sh` 已内置打包后校验，残留 `.js` 直接拒绝交付。
 
-当前产物：`/workspace/交付/watch-0.1.26.rpk`（`versionName 0.1.26` / `versionCode 27`）。交付恒 2 文件：`watch-0.1.26.rpk` + `companion-0.1.21.apk`。
+当前产物：`/workspace/交付/watch-0.1.28.rpk`（`versionName 0.1.28` / `versionCode 29`）。交付恒 2 文件：`watch-0.1.28.rpk` + `companion-0.1.23.apk`。
 
 ## 打包
 
