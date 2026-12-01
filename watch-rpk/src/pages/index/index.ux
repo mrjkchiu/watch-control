@@ -1,5 +1,9 @@
 <template>
   <div class="page">
+    <!-- 0.1.32 二次确认：主界面用一个纯 boolean 整体隐藏，确认页整页显示。
+         这套 Vela 模板不支持 && / ! 组合表达式，故用 mainVisible / confirmNormal /
+         confirmDanger 三个互斥 boolean，全程不碰已复核的布局结构。 -->
+    <div if="{{mainVisible}}" class="main-wrap">
     <!-- 常驻头部：连接状态永远是第一眼的读数，两个模式共用，状态优先 -->
     <text if="{{stateOk}}" class="state state-ok">● {{ connState }}</text>
     <text if="{{stateWarn}}" class="state state-warn">● {{ connState }}</text>
@@ -14,7 +18,7 @@
     <text if="{{presetView}}" class="label">当前指令 · 轻点切换</text>
     <text if="{{presetView}}" class="preset" onclick="nextPreset">{{ preset }}</text>
     <input if="{{presetView}}" class="btn-primary" type="button" value="发到 DSH" onclick="sendDsh" />
-    <input if="{{presetView}}" class="btn-primary" type="button" value="发到 WorkBuddy" onclick="sendWorkbuddy" />
+    <input if="{{presetView}}" class="btn-primary btn-wb" type="button" value="发到 WorkBuddy" onclick="sendWorkbuddy" />
 
     <!-- ── 模式 B：自定义指令（0.1.23 · 拼音输入法移到独立页面 pages/input） ──
          0.1.20~0.1.22 把 623KB 输入法引擎内联进主页面，真机连续三版「装上就重启」。
@@ -27,7 +31,7 @@
     <input if="{{customView}}" class="btn-quiet" type="button" value="清空草稿" onclick="clearDraft" />
 
     <input if="{{customView}}" class="btn-primary" type="button" value="发到 DSH" onclick="sendDraftDsh" />
-    <input if="{{customView}}" class="btn-primary" type="button" value="发到 WorkBuddy" onclick="sendDraftWb" />
+    <input if="{{customView}}" class="btn-primary btn-wb" type="button" value="发到 WorkBuddy" onclick="sendDraftWb" />
 
     <!-- 常驻结果区：两种模式的发送回执共用，如实标注各自通道 -->
     <text class="result">{{ resultLine }}</text>
@@ -38,10 +42,28 @@
          纯 text + 固定高度（Vela CSS 子集：不用 absolute/flex:1，每元素显式 height）。 -->
     <div if="{{showAnswer}}" class="answer-card">
       <text class="answer-head">{{ answerHead }}</text>
-      <text class="answer-body">{{ answerText }}</text>
-      <text if="{{answerTruncated}}" class="answer-more" onclick="expandAnswer">展开更多  ›</text>
+      <!-- 0.1.30：思考/工具 meta 行（有才显示），不占正文、不混进回答文字 -->
+      <text if="{{hasMeta}}" class="answer-meta">{{ answerMetaLine }}</text>
+      <!-- 0.1.31 滚动修复（模拟器实测 + 真机反馈"滚轮滚动"）：
+           ① 之前 <text> 直接塞进 scroll、text 不撑高度 → scroll 认为无可滚内容，手指也不动。
+              现改为 <div> 包 text 并显式高度，内容真实撑开 → 测试页实证可滚。
+           ② 表冠=滚轮：官方 scroll 默认支持表冠，但【必须 focusable 才能获焦】——
+              之前缺 focusable=true，requestFocus 静默失败，这是滚轮不滚正文的直接原因。
+              现补 focusable + autofocus，回答到位再 requestFocus 兜底。
+           ③ 展开/回顶用实测可用的 scrollTo/scrollBy 官方方法；@key 保留作按键型表冠兜底。 -->
+      <scroll id="answerBody" class="answer-body" scroll-y="{{true}}"
+              focusable="true" autofocus="true" @key="onAnswerKey">
+        <div class="answer-text-wrap" style="height:{{answerWrapHeight}}px">
+          <text class="answer-text">{{ answerText }}</text>
+        </div>
+      </scroll>
+      <div class="answer-btns">
+        <text class="answer-btn" onclick="answerToTop">↑ 回顶</text>
+        <text class="answer-btn" onclick="answerPageDown">↓ 下翻</text>
+        <text if="{{answerTruncated}}" class="answer-btn answer-btn-main" onclick="expandAnswer">展开更多 ›</text>
+      </div>
     </div>
-    <input if="{{presetView}}" class="btn-answer" type="button" value="查看回答" onclick="viewAnswer" />
+    <input if="{{presetView}}" class="btn-answer" type="button" value="查看回答 ›" onclick="viewAnswer" />
 
     <!-- 渐进式披露：低频工具默认收起；自定义模式下整块隐藏（纯 boolean，不用 && 表达式）。
          0.1.17 沿用主界面信息架构：每组一个 .label 分组标题、按钮文案自解释（不再用两字缩写）、
@@ -61,6 +83,26 @@
 
       <text class="label">会影响状态 · 谨慎操作</text>
       <input class="btn-caution" type="button" value="! 中断当前会话" onclick="cancel" />
+    </div>
+    </div><!-- /main-wrap -->
+
+    <!-- 0.1.32 二次确认 · 普通操作：整页视图，大按钮防误触 -->
+    <div if="{{confirmNormal}}" class="confirm-page">
+      <text class="ci">{{ confirmIcon }}</text>
+      <text class="ct">{{ confirmTitle }}</text>
+      <text class="cd">{{ confirmDesc }}</text>
+      <input class="cy" type="button" value="{{ confirmYesLabel }}" onclick="confirmYes" />
+      <input class="cn" type="button" value="✗ 取消 · 返回" onclick="confirmCancel" />
+      <text class="cf">取消后回到原来的界面</text>
+    </div>
+    <!-- 0.1.32 二次确认 · 危险操作：红色警示 -->
+    <div if="{{confirmDanger}}" class="confirm-page">
+      <text class="ci danger">{{ confirmIcon }}</text>
+      <text class="ct danger">{{ confirmTitle }}</text>
+      <text class="cd">{{ confirmDesc }}</text>
+      <input class="cy danger" type="button" value="{{ confirmYesLabel }}" onclick="confirmYes" />
+      <input class="cn" type="button" value="✗ 取消 · 返回" onclick="confirmCancel" />
+      <text class="cf">取消后回到原来的界面</text>
     </div>
   </div>
 </template>
@@ -119,6 +161,20 @@ export default {
     answerTruncated: false,   // 还有下一段 → 显示「展开」
     answerOffset: 0,          // 下一段起点（展开时带给 dsh.answer）
     answerSessionId: '',
+    // 0.1.30：思考/工具 meta 行
+    hasMeta: false,
+    answerMetaLine: '',
+    answerWrapHeight: 128,     // 正文包裹层高度，按字数动态算，撑开 scroll 才可滚
+
+    // ── 0.1.32 二次确认（整页视图，纯 boolean，不碰已复核布局）──
+    mainVisible: true,         // 主界面可见
+    confirmNormal: false,      // 普通确认页可见
+    confirmDanger: false,      // 危险确认页可见
+    confirmIcon: '☐',
+    confirmTitle: '',
+    confirmDesc: '',
+    confirmYesLabel: '✓ 确认',
+    pending: null,             // 待执行动作 {kind:'send'|'local', payload}
   },
 
   // 应用级共享容器（app.ux 暴露的 $def.shared），拿不到时返回 null 让各方法降级到本地草稿
@@ -190,11 +246,15 @@ export default {
     this.bridge.open()
   },
 
-  disconnect() {
+  doDisconnect() {
     try { this.bridge && this.bridge.close() } catch (e) { console.error(e) }
     this.statusLine = '已断开'
     this.setHint('点「连接手机」重新开始（自动心跳 + 断线重连）')
     this.resultLine = '等待命令…'
+  },
+  disconnect() {
+    this.askConfirm('断开连接？', '将断开与手机的连接，连接状态变为「未连接」',
+      '⚠ 确认断开', 'local', 'doDisconnect', true)
   },
 
   diagnose() { this.bridge.diagnose() },
@@ -244,14 +304,47 @@ export default {
     this.draftLine = t ? (t.length + ' 字 · ' + shown) : '（空）· 点下方按钮输入'
   },
 
-  // 清空本地与共享草稿，输入页下次打开也会是空的
-  clearDraft() {
+  // ── 0.1.32 二次确认：整页视图，避开 Vela 不支持的 && / ! 模板表达式 ──
+  askConfirm(title, desc, yesLabel, kind, payload, danger) {
+    this.confirmTitle = title || '确认操作？'
+    this.confirmDesc = desc || ''
+    this.confirmYesLabel = yesLabel || '✓ 确认'
+    this.confirmIcon = danger ? '!' : '☐'
+    this.confirmDanger = !!danger
+    this.confirmNormal = !danger
+    this.pending = { kind: kind, payload: payload }
+    this.mainVisible = false
+  },
+  confirmCancel() {
+    this.confirmNormal = false
+    this.confirmDanger = false
+    this.mainVisible = true
+    this.pending = null
+  },
+  confirmYes() {
+    const p = this.pending
+    this.confirmCancel()
+    if (!p) return
+    if (p.kind === 'send') {
+      this.send(p.payload.cmd, p.payload.args)
+    } else if (p.kind === 'local' && typeof this[p.payload] === 'function') {
+      this[p.payload]()
+    }
+  },
+
+  // 清空本地与共享草稿（确认后由 confirmYes 调用）
+  doClearDraft() {
     this.draft = ''
     const sh = this.shared()
     if (sh) sh.draft = ''
     this.refreshDraft()
     this.resultLine = '草稿已清空'
     this.setHint('')
+  },
+  // 点「清空草稿」先弹确认，不直接清空
+  clearDraft() {
+    this.askConfirm('清空草稿？', '将删除当前已输入的全部指令草稿，不可恢复',
+      '✓ 确认清空', 'local', 'doClearDraft', true)
   },
 
   send(cmd, args) {
@@ -268,6 +361,9 @@ export default {
       this.answerText = '正在思考并生成回答，请稍候…'
       this.answerTruncated = false
       this.answerOffset = 0
+      this.hasMeta = false
+      this.answerMetaLine = ''
+      this.answerWrapHeight = 128
     }
     this.bridge.send({ cmd, args: args || {} })
   },
@@ -291,8 +387,79 @@ export default {
     this.answerHead = msg.done
       ? 'AI 回答 · DSH'
       : 'AI 回答 · DSH（生成中…）'
+    this.updateWrapHeight()
+    // 0.1.30：思考/工具 meta 行。老手机帧无这两字段 → 不显示，向后兼容。
+    this.updateMeta(msg)
+    // 0.1.31：正文刷新后让 scroll 获焦（表冠默认驱动需获焦），首段回顶、续段滚到底。
+    this.focusAnswer()
+    this.$element && this.$element('answerBody') && this.$element('answerBody').scrollTo({
+      top: isAppend ? 99999 : 0, left: 0, behavior: 'instant'
+    })
     // 确认行也同步一句，表端结果区始终有「一句话事实」
     this.resultLine = msg.done ? '✓ 已收到 AI 回答' : '◐ 回答生成中…'
+  },
+
+  // 按正文字数算包裹层高度：让 scroll 内容真实超出可视区，手指/表冠才有得滚。
+  // 每行约 22 字（400px 宽 / 16px 字，留余量），行高 22px，换行符各占一行。
+  updateWrapHeight() {
+    const t = this.answerText || ''
+    let lines = 0
+    const paras = String(t).split('\n')
+    for (let i = 0; i < paras.length; i++) {
+      lines += Math.max(1, Math.ceil(paras[i].length / 22))
+    }
+    this.answerWrapHeight = Math.max(128, lines * 22 + 8)
+  },
+
+  // 让正文 scroll 获焦：官方「滚轮/表冠驱动 scroll」前提——
+  //   ① scroll 必须有 focusable="true"（已在 template 加，缺了 requestFocus 静默失败）
+  //   ② 当前页面仅一个获焦组件。
+  // 延时两档，避开 if 条件渲染时 DOM 未就绪导致的落空。
+  focusAnswer() {
+    const grab = () => {
+      try {
+        const el = this.$element && this.$element('answerBody')
+        if (el && el.requestFocus) el.requestFocus(true)
+      } catch (e) {}
+    }
+    grab()
+    setTimeout(grab, 120)
+    setTimeout(grab, 350)
+  },
+
+  // 表冠按键兜底：@key 通用事件（工具链支持），把下/上/翻页键转成 scrollBy。
+  // 小米 Vela 表冠旋转会映射成某个键值，这里对常见值都做响应；不认识的值不动。
+  onAnswerKey(e) {
+    let k = 0
+    try { k = (e && e.detail && e.detail.keyCode) || (e && e.keyCode) || 0 } catch (err) { return }
+    const el = this.$element && this.$element('answerBody')
+    if (!el || !el.scrollBy) return
+    // 20/93=下/PageDown，19/92=上/PageUp，其它表冠自定义键也一并纳入
+    if (k === 20 || k === 93 || k === 22) el.scrollBy({ top: 90, left: 0, behavior: 'instant' })
+    else if (k === 19 || k === 92 || k === 21) el.scrollBy({ top: -90, left: 0, behavior: 'instant' })
+  },
+
+  // 回顶 / 下翻：实测 scrollTo/scrollBy 在本固件可用。
+  answerToTop() {
+    const el = this.$element && this.$element('answerBody')
+    if (el && el.scrollTo) el.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+    this.focusAnswer()
+  },
+  answerPageDown() {
+    const el = this.$element && this.$element('answerBody')
+    if (el && el.scrollBy) el.scrollBy({ top: 130, left: 0, behavior: 'instant' })
+    this.focusAnswer()
+  },
+
+  // 由回答帧拼 meta 行：◐ 思考 N 字 · ⚙ 工具名。两项都无则隐藏整行。
+  updateMeta(msg) {
+    const parts = []
+    const rc = Number(msg.reasoning || 0)
+    if (rc > 0) parts.push('◐ 思考 ' + rc + ' 字')
+    const tools = (msg.tools || '').trim()
+    if (tools.length > 0) parts.push('⚙ ' + tools)
+    this.answerMetaLine = parts.join(' · ')
+    this.hasMeta = parts.length > 0
   },
 
   // 手动取回答：自动轮询没回 / 想重看时兜底。
@@ -305,6 +472,9 @@ export default {
     this.answerHead = 'AI 回答 · DSH（取回中…）'
     this.answerText = '正在读取最近一次回答…'
     this.answerTruncated = false
+    this.hasMeta = false
+    this.answerMetaLine = ''
+    this.answerWrapHeight = 128
     this.bridge.send({ cmd: 'dsh.answer', args: { sessionId: this.answerSessionId, offset: 0 } })
   },
 
@@ -317,7 +487,7 @@ export default {
   // 自定义草稿发送：复用现有两条独立通道，仅把 text 从预设换成草稿。
   // 草稿以共享对象为准（输入页写的），onShow 未触发时也能拿到最新内容；共享不可用则退回本地。
   // 空草稿不发送、不冒充成功；dsh-go 与 WorkBuddy 仍各自如实回执，绝不混为一谈。
-  sendDraft(cmd) {
+  sendDraft(cmd, targetName) {
     const sh = this.shared()
     const src = (sh && typeof sh.draft === 'string') ? sh.draft : (this.draft || '')
     const text = src.trim()
@@ -326,19 +496,30 @@ export default {
       this.setHint('点「打开拼音输入法」在独立页面输入，发送用完整草稿')
       return
     }
-    this.send(cmd, { text: text })
+    const preview = text.length > 14 ? text.slice(0, 14) + '…' : text
+    this.askConfirm('确认发送指令？', '将把「' + preview + '」发到 ' + (targetName || '手机'),
+      '✓ 确认发送', 'send', { cmd: cmd, args: { text: text } }, false)
   },
-  sendDraftDsh() { this.sendDraft('dsh.prompt') },
-  sendDraftWb() { this.sendDraft('wb.prompt') },
+  sendDraftDsh() { this.sendDraft('dsh.prompt', 'DSH-go 会话') },
+  sendDraftWb() { this.sendDraft('wb.prompt', 'WorkBuddy 输入框') },
 
   // 0.1.12 起两个入口是【两条独立通道】，各自如实回执，互不冒充：
   //   dsh.prompt → DshClient → 引擎 session/prompt（写入 dsh-go 会话）
   //   wb.prompt  → root am start → .ShareAddToChat（预填进 WorkBuddy 输入框，需点发送）
-  sendDsh() { this.send('dsh.prompt', { text: this.preset }) },
-  sendWorkbuddy() { this.send('wb.prompt', { text: this.preset }) },
+  sendDsh() {
+    this.askConfirm('确认发送指令？', '将把「' + this.preset + '」发到 DSH-go 会话（不是 WorkBuddy）',
+      '✓ 确认发送', 'send', { cmd: 'dsh.prompt', args: { text: this.preset } }, false)
+  },
+  sendWorkbuddy() {
+    this.askConfirm('确认发送指令？', '将把「' + this.preset + '」预填进 WorkBuddy 输入框（需在手机点发送）',
+      '✓ 确认发送', 'send', { cmd: 'wb.prompt', args: { text: this.preset } }, false)
+  },
   refresh() { this.send('status') },
   listSessions() { this.send('dsh.list') },
-  cancel() { this.send('dsh.cancel') },
+  cancel() {
+    this.askConfirm('中断当前会话？', '将中断 dsh-go 当前会话，未完成的回答会被丢弃，不可撤销',
+      '⚠ 确认中断', 'send', { cmd: 'dsh.cancel', args: {} }, true)
+  },
 }
 </script>
 
@@ -368,6 +549,12 @@ export default {
   justify-content: flex-start;
   padding: 14px 16px 24px;
   background-color: #0E1419;
+}
+/* 0.1.32 主界面包裹层：占满宽度、内部继续居中，布局行为与原来一致 */
+.main-wrap {
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
 }
 .state {
   font-size: 30px;
@@ -432,6 +619,12 @@ export default {
   text-align: center;
   align-self: center;
 }
+/* 0.1.32 WorkBuddy 通道改为描边次级样式，与 DSH 实心键一眼可分 */
+.btn-wb {
+  background-color: #172029;
+  color: #E6EDF2;
+  border: 1px solid #3a4a57;
+}
 /* 草稿显示行：只读 text（不依赖系统输入法），surface 底 + 亮色文字，居中 */
 .draft {
   width: 400px;
@@ -477,7 +670,7 @@ export default {
    Vela CSS 子集：固定高度、不用 absolute/flex:1；正文靠 text 自动换行，超长用「展开」分段。 */
 .answer-card {
   width: 400px;
-  height: 150px;
+  height: 236px;
   margin-top: 7px;
   padding: 8px 11px;
   border-radius: 12px;
@@ -489,45 +682,78 @@ export default {
 }
 .answer-head {
   width: 100%;
-  height: 20px;
-  font-size: 12px;
-  color: #E0A458;
+  height: 22px;
+  font-size: 15px;
+  font-weight: bold;
+  color: #F0BE7E;
   text-align: left;
 }
+/* 0.1.30 思考/工具 meta 行：比正文小、比状态亮，一眼区分「这是过程不是答案」。 */
+.answer-meta {
+  width: 100%;
+  height: 20px;
+  font-size: 13px;
+  color: #A78BFA;
+  text-align: left;
+}
+/* 正文滚动容器：定高 + scroll-y=true，手指上下滑看全文。
+   scroll 组件已在输入页同批固件验证可用；不用 absolute/flex:1。 */
 .answer-body {
   width: 100%;
-  height: 92px;
-  font-size: 13px;
-  line-height: 18px;
-  color: #E6EDF2;
+  height: 128px;
+}
+/* 正文包裹层：高度由 JS 按字数动态算（见 updateWrapHeight），确保内容真实撑开，
+   scroll 才有可滚区域——这是模拟器实测出的手指不滚根因。 */
+.answer-text-wrap {
+  width: 100%;
+  padding: 2px 0;
+}
+.answer-text {
+  width: 100%;
+  font-size: 16px;
+  line-height: 22px;
+  color: #F2F6F9;
   text-align: left;
 }
-.answer-more {
+.answer-btns {
   width: 100%;
-  height: 22px;
-  font-size: 12px;
-  color: #E0A458;
-  text-align: right;
+  height: 42px;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+.answer-btn {
+  height: 40px;
+  font-size: 15px;
+  font-weight: bold;
+  color: #B8C6D1;
+  text-align: center;
+}
+.answer-btn-main {
+  color: #F0BE7E;
 }
 .btn-answer {
   width: 400px;
-  height: 44px;
+  height: 56px;
   margin-top: 7px;
   border-radius: 12px;
-  background-color: #172029;
-  font-size: 15px;
-  color: #7D8B96;
+  background-color: #12261D;
+  border: 1px solid #24503A;
+  font-size: 20px;
+  font-weight: bold;
+  color: #7FE0AE;
   text-align: center;
   align-self: center;
 }
 .btn-more {
   width: 400px;
-  height: 56px;
+  height: 60px;
   margin-top: 10px;
   border-radius: 12px;
   background-color: #172029;
-  font-size: 18px;
-  color: #7D8B96;
+  font-size: 21px;
+  font-weight: bold;
+  color: #CFDAE2;
   text-align: center;
   align-self: center;
 }
@@ -562,5 +788,74 @@ export default {
   color: #E0A458;
   text-align: center;
   align-self: center;
+}
+
+/* 0.1.32 二次确认视图：整页、大按钮防误触 */
+.confirm-page {
+  width: 100%;
+  height: 480px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.ci {
+  width: 60px;
+  height: 60px;
+  border-radius: 30px;
+  background-color: #2a2013;
+  color: #E0A458;
+  font-size: 26px;
+  text-align: center;
+  margin-bottom: 6px;
+}
+.ci.danger { background-color: #3a1c1a; color: #E2665C; }
+.ct {
+  width: 100%;
+  height: 34px;
+  font-size: 19px;
+  font-weight: bold;
+  color: #E6EDF2;
+  text-align: center;
+}
+.ct.danger { color: #E2665C; }
+.cd {
+  width: 100%;
+  height: 90px;
+  font-size: 13px;
+  line-height: 22px;
+  color: #9FB0BD;
+  text-align: center;
+  margin-bottom: 14px;
+}
+.cy {
+  width: 100%;
+  height: 80px;
+  border-radius: 14px;
+  background-color: #E0A458;
+  color: #20160A;
+  font-size: 19px;
+  font-weight: bold;
+  text-align: center;
+  margin-bottom: 12px;
+}
+.cy.danger { background-color: #E2665C; color: #FFFFFF; }
+.cn {
+  width: 100%;
+  height: 70px;
+  border-radius: 14px;
+  background-color: #172029;
+  border: 1px solid #3a4a57;
+  color: #E6EDF2;
+  font-size: 17px;
+  font-weight: bold;
+  text-align: center;
+  margin-bottom: 14px;
+}
+.cf {
+  width: 100%;
+  height: 20px;
+  font-size: 11px;
+  color: #7D8B96;
+  text-align: center;
 }
 </style>

@@ -2,8 +2,8 @@
   "package": "com.example.watchctl",
   "name": "腕控",
   "icon": "/common/logo.png",
-  "versionName": "0.1.29",
-  "versionCode": 30,
+  "versionName": "0.1.33",
+  "versionCode": 34,
   "minPlatformVersion": 1000,
   "deviceTypeList": [
     "watch"

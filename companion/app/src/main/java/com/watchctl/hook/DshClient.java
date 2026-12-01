@@ -287,14 +287,87 @@ public class DshClient {
     //   · 完成判定：本页出现 turn/end（reason.kind=completed / "completed"）即 done。
     // 只读取、无副作用；失败/无回答返回 text="", done=false，由上层决定重试或放弃。
     public static class Answer {
-        public final String text;
+        public final String text;            // 正文（已做 Markdown 清洗）
         public final boolean done;
         public final int records;
+        public final int reasoningChars;     // 思考过程累计字数（只报字数，不塞正文）
+        public final String tools;           // 本轮工具动作中文名，逗号分隔（去重、有序）
         Answer(String text, boolean done, int records) {
+            this(text, done, records, 0, "");
+        }
+        Answer(String text, boolean done, int records, int reasoningChars, String tools) {
             this.text = text == null ? "" : text;
             this.done = done;
             this.records = records;
+            this.reasoningChars = reasoningChars;
+            this.tools = tools == null ? "" : tools;
         }
+    }
+
+    /**
+     * 0.1.30：把 AI 正文里的 Markdown 记号清成手表好读的纯文字。
+     * 逐行处理：代码块围栏去掉但保留内容、标题去 #、引用 >→│、列表 -→·、
+     * 水平线丢弃；行内加粗/斜体/代码/链接只留可读文字。未知记号原样保留，
+     * 不猜测、不丢正文。纯确定变换，可重复调用结果一致（供稳定判定用）。
+     */
+    public static String cleanMarkdown(String s) {
+        if (s == null || s.isEmpty()) return "";
+        String norm = s.replace("\r\n", "\n").replace("\r", "\n");
+        String[] lines = norm.split("\n", -1);
+        StringBuilder out = new StringBuilder();
+        boolean inFence = false;
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.startsWith("```") || line.startsWith("~~~")) {
+                inFence = !inFence;
+                continue;
+            }
+            if (!inFence) {
+                if (line.equals("---") || line.equals("***") || line.equals("___")) {
+                    line = "";
+                } else {
+                    int h = 0;
+                    while (h < line.length() && line.charAt(h) == '#') h++;
+                    if (h > 0 && h < line.length() && line.charAt(h) == ' ') line = line.substring(h + 1);
+                    if (line.startsWith("> ")) line = "│ " + line.substring(2);
+                    else if (line.startsWith(">")) line = "│ " + line.substring(1);
+                    if (line.startsWith("- ") || line.startsWith("* ") || line.startsWith("+ ")) {
+                        line = "· " + line.substring(2);
+                    }
+                    line = stripInline(line);
+                }
+            }
+            out.append(inFence ? raw : line).append('\n');
+        }
+        return out.toString().replaceAll("\n{3,}", "\n\n").trim();
+    }
+
+    /** 清行内 Markdown：图片/链接留可读文字，加粗斜体行内代码去包裹符号。 */
+    private static String stripInline(String s) {
+        if (s == null) return "";
+        String r = s;
+        r = r.replaceAll("!\\[([^\\]]*)\\]\\([^)]*\\)", "[$1]");   // 图片 → [说明]
+        r = r.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");       // 链接 → 文字
+        r = r.replaceAll("\\*\\*([^*]+)\\*\\*", "$1");              // **加粗**
+        r = r.replaceAll("__([^_]+)__", "$1");                       // __加粗__
+        r = r.replaceAll("`([^`]+)`", "$1");                         // `行内代码`
+        r = r.replaceAll("(?<![*])\\*(?![*])([^*]+)\\*(?![*])", "$1"); // *斜体*
+        return r;
+    }
+
+    /** 工具名 → 手表短中文标签；未知工具保留原名，不臆造。 */
+    private static String toolLabel(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String n = raw.toLowerCase();
+        if (n.contains("weather")) return "查天气";
+        if (n.contains("search") || n.contains("web") || n.contains("fetch") || n.contains("browse")) return "联网搜索";
+        if (n.contains("read") || n.contains("cat")) return "读文件";
+        if (n.contains("write") || n.contains("edit") || n.contains("create")) return "写文件";
+        if (n.contains("bash") || n.contains("shell") || n.contains("exec") || n.contains("command") || n.contains("terminal")) return "执行命令";
+        if (n.contains("image") || n.contains("screenshot") || n.contains("view")) return "看图";
+        if (n.contains("time") || n.contains("date")) return "查时间";
+        if (n.contains("file")) return "文件操作";
+        return raw;
     }
 
     /**
@@ -340,6 +413,8 @@ public class DshClient {
         if (records == null) return new Answer("", false, 0);
 
         StringBuilder answer = new StringBuilder();
+        final int[] reasoningChars = {0};
+        java.util.LinkedHashSet<String> tools = new java.util.LinkedHashSet<String>();
         boolean done = false;
         for (int i = 0; i < records.length(); i++) {
             JSONObject rec = records.optJSONObject(i);
@@ -363,14 +438,34 @@ public class DshClient {
                 for (int k = 0; k < content.length(); k++) {
                     JSONObject part = content.optJSONObject(k);
                     if (part == null) continue;
-                    if ("text".equals(part.optString("type", ""))) {
+                    String pt = part.optString("type", "");
+                    if ("text".equals(pt)) {
                         String t = part.optString("text", "");
                         if (!t.isEmpty()) thisMsg.append(t);
+                    } else if ("reasoning".equals(pt)) {
+                        // 思考过程：只累计字数，绝不拼进正文（dsh-go 官方语义：思考非答案）
+                        reasoningChars[0] += part.optString("text", "").length();
+                    } else if ("tool-call".equals(pt)) {
+                        String label = toolLabel(part.optString("name", ""));
+                        if (!label.isEmpty() && tools.size() < 6) tools.add(label);
                     }
                 }
                 if (thisMsg.length() > 0) answer = thisMsg; // 最后一条 assistant 消息即最新回答
+            } else if ("tool/call".equals(type)) {
+                // 部分版本 tool-call 独立成 tool/call 事件，data.name 同样收集
+                JSONObject data = ev.optJSONObject("data");
+                if (data != null) {
+                    String label = toolLabel(data.optString("name", ""));
+                    if (!label.isEmpty() && tools.size() < 6) tools.add(label);
+                }
             }
         }
-        return new Answer(answer.toString(), done, records.length());
+        StringBuilder toolText = new StringBuilder();
+        for (String t : tools) {
+            if (toolText.length() > 0) toolText.append("、");
+            toolText.append(t);
+        }
+        return new Answer(cleanMarkdown(answer.toString()), done, records.length(),
+                reasoningChars[0], toolText.toString());
     }
 }

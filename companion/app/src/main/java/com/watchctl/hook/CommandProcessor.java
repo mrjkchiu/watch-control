@@ -288,7 +288,7 @@ public final class CommandProcessor {
                 int max = args.optInt("maxMessages", 60);
                 int offset = Math.max(0, args.optInt("offset", 0));
                 DshClient.Answer a = dsh.readLastAnswer(sid, max);
-                return answerFrame(cmd, sid, a.text, a.done, offset);
+                return answerFrame(cmd, sid, a.text, a.done, offset, a.reasoningChars, a.tools);
             }
             case "wb.prompt": {
                 // → WorkBuddy App：root shell am start 预填输入框（A1 真机验收入口）。
@@ -367,8 +367,9 @@ public final class CommandProcessor {
                     if (!t.isEmpty()) {
                         boolean settled = a.done || t.equals(stable);
                         if (settled) {
-                            emitAnswer(sink, promptId, sessionId, t, true);
-                            Log.i(TAG, "回答自动回传 id=" + promptId + " len=" + t.length() + " done=" + a.done);
+                            emitAnswer(sink, promptId, sessionId, t, true, a.reasoningChars, a.tools);
+                            Log.i(TAG, "回答自动回传 id=" + promptId + " len=" + t.length()
+                                    + " done=" + a.done + " 思考" + a.reasoningChars + "字 工具=" + a.tools);
                             return;
                         }
                         stable = t;
@@ -389,17 +390,22 @@ public final class CommandProcessor {
     }
 
     /** 回传一帧回答给表端：kind=answer，text 为从 offset 起 BLE 安全长度的一段。 */
-    private static void emitAnswer(ResultSink sink, String id, String sessionId, String text, boolean done) {
+    private static void emitAnswer(ResultSink sink, String id, String sessionId, String text, boolean done,
+                                   int reasoningChars, String tools) {
         // 自动回传总是从头段起（offset=0），统一走 {cmd,data} 信封复用 onEngineResult 通道。
-        emit(sink, null, null, id, true, answerFrame("dsh.answer", sessionId, text, done, 0));
+        emit(sink, null, null, id, true,
+                answerFrame("dsh.answer", sessionId, text, done, 0, reasoningChars, tools));
     }
 
     /**
      * 构造一帧回答数据（自动回传 / 手动查看 / 展开共用的唯一实现）。
      * offset 起截 BLE_SAFE 字，nextOffset 给表端续取；truncated=还有下一段。
+     * 0.1.30：新增 reasoning（思考字数，0=无）与 tools（工具中文名，空=无）可选字段，
+     * 老版本手表忽略未知字段即可，向后兼容。
      */
     private static final int BLE_SAFE = 240;   // 单帧控制 240 字，表端卡片滚动显示
-    private static JSONObject answerFrame(String cmd, String sessionId, String full, boolean done, int offset) {
+    private static JSONObject answerFrame(String cmd, String sessionId, String full, boolean done, int offset,
+                                          int reasoningChars, String tools) {
         String text = full == null ? "" : full;
         int len = text.length();
         int start = Math.min(offset, len);
@@ -417,6 +423,9 @@ public final class CommandProcessor {
             d.put("truncated", end < len);   // 还有下一段 → 表端显示「展开」
             d.put("fullLen", len);
             d.put("hasAnswer", !text.isEmpty());
+            // 新字段：思考字数与工具动作。分段续取时仍带上，表端可在任意段显示 meta 行。
+            d.put("reasoning", Math.max(0, reasoningChars));
+            d.put("tools", tools == null ? "" : tools);
         } catch (Throwable ignored) {}
         return wrap(cmd, d);
     }
